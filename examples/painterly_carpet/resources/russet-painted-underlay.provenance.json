@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tool": "image_gen.imagegen",
+  "mode": "built-in new generation using style reference",
+  "prompt": "Use case: stylized-concept\nAsset type: square full-color painted material underlay to be used as one editable imported layer in a texture editor.\nInput image: STYLE REFERENCE ONLY. Study the broad opaque angular gouache/oil brushwork and muted rusty-red textile pigmentation in the supplied painterly interior. Do not reproduce its room, objects, compositions, rug shapes, ornaments, lighting, or perspective.\nCreate: a square perfectly flat top-down abstract painted color field filling every pixel edge to edge. Deep desaturated oxblood and dark plum ground. Mostly dark oxblood/plum around the outer area, with uneven opaque deep color planes throughout. One connected muted rusty-orange warmer painted patch concentrated in the front / left-center / lower-left quarter (about 25 percent of image), with several ragged connected extensions toward center. Cooler desaturated brown paint in the lower-right. The rest connects with dark muted maroon, aubergine and umber. The dark outer area is paint, not vignette or shadow; no outlined border.\nPaint handling: broad irregular opaque handpainted planes with forceful medium flat-brush marks, dry scumbling and tiny woven-looking pigment gaps integrated within the paint. Jagged scraped stroke endings. Varied local stroke directions: some horizontal dragged planes, some upright interrupted strokes, some shorter angular marks. Some quiet opaque areas contrast with denser pigment activity. Do NOT cover the whole image with parallel diagonals. Dense multi-scale physical pigment character, overpainted and deliberately designed, a stylized gouache/oil digital painting, not photoreal cloth, not uniform procedural grunge or noise.\nHard constraints: FLAT SQUARE COLOR FIELD ONLY. No lighting gradient, cast shadow, 3D form, folds, perspective, central object, room, rug silhouette, fringe, star, compass, diamond, ornament, border design, linework, text, watermark. No finished carpet. Native editor supplies eventual clipping and all ornaments. No copying/cropping/reprojecting reference.",
+  "parameters": {
+    "referenced_image_paths": [
+      "codex-clipboard-812de147-bdaf-41e5-9d10-ac44c161ea17.png"
+    ],
+    "transparent_background": false
+  },
+  "reference_role": "User-supplied painterly interior reference, used only for broad opaque painting style and muted textile palette. Output is generated from scratch, not a crop or reprojection.",
+  "purpose": "Editable full-color painted underlay resource for Texture Workshop. Native layers provide mesh/circle clipping and all decorative ornaments. Not a finished carpet and not evidence of completed reference resemblance.",
+  "source_file": "exec-d0ef4483-d477-4258-88e5-ec0dcdb704e5.png",
+  "workspace_file": "examples/painterly_carpet/resources/russet-painted-underlay.png",
+  "postprocessing": "None; byte-for-byte copy of generated PNG.",
+  "sha256": "9EFF651F685D63B9FE0859669F74EDCF2E038D5768BC55104D2FF69D6F607B74",
+  "visual_inspection": "Square opaque oxblood/plum field with connected warm russet lower-left and cooler brown lower-right. Varied local brush directions, opaque handpainted planes, dry scraped edges; no ornaments, rug silhouette, text or perspective."
+}

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tool": "image_gen.imagegen",
+  "mode": "built-in new generation using style reference",
+  "prompt": "Use case: stylized-concept\nAsset type: square full-color painted material underlay to be used as one editable imported layer in a texture editor.\nInput image: STYLE REFERENCE ONLY. Study the broad opaque angular gouache/oil brushwork, restrained golden textiles, and integrated dry pigment marks in the supplied painterly interior. Do not reproduce its room, objects, compositions, rug shapes, ornaments, lighting, or perspective.\nCreate: a square perfectly flat top-down painted color field that fills every pixel edge-to-edge. Subdued gold and ochre matte gouache/oil textile paint. Compose with broad opaque irregular angular planes of closely related pigments: pale straw in upper-left and center-left (25–30 percent); cooler muted olive in lower-right (20 percent); subdued umber in upper-right (12 percent); warm golden bottom-left; quiet mid-ochre connective areas. These are adjacent hand-painted color decisions, NOT a smooth illumination gradient.\nPaint handling: strong confident opaque bristle marks visible at several scales; large uneven flat-brush shapes, medium dragged dry strokes, fine woven-looking pigment breaks; broken scraped dry edges integrated into planes, occasional scumbled dark substrate, some quiet solid areas. Overpainted and designed, with local stroke directions that change between planes, asymmetric varied shapes. A stylized digital painting with physical pigment character, not photoreal cloth, not procedural noise. Painterly rather than polished.\nHard constraints: FLAT SQUARE COLOR FIELD ONLY. No lighting, cast shadow, 3D form, folds, perspective, vignette, room, object, circular shape, rug silhouette, fringe, star, compass, diamond, ornament, border, linework design, text, watermark. No finished carpet. The native editor supplies the eventual circle clipping and all decorative painting. No copying/cropping/reprojecting the reference.",
+  "parameters": {
+    "referenced_image_paths": [
+      "codex-clipboard-812de147-bdaf-41e5-9d10-ac44c161ea17.png"
+    ],
+    "transparent_background": false
+  },
+  "reference_role": "User-supplied painterly interior reference, used only for broad opaque painting style and muted textile palette. Output is generated from scratch, not a crop or reprojection.",
+  "purpose": "Editable full-color painted underlay resource for Texture Workshop. Native layers provide mesh/circle clipping and all decorative ornaments. Not a finished carpet and not evidence of completed reference resemblance.",
+  "source_file": "exec-b144b60e-ba65-4c1d-ab4a-862c51884822.png",
+  "workspace_file": "examples/painterly_carpet/resources/ochre-painted-underlay.png",
+  "postprocessing": "None; byte-for-byte copy of generated PNG.",
+  "sha256": "4D99F5C27BC7535347901719C2768F0E32BD4A2FC6B7D47B25CAB58CDC630800",
+  "visual_inspection": "Square opaque field with pale straw upper/center-left, umber upper-right, olive lower-right and warmer golden lower-left. Angular opaque brush planes and multiscale bristle marks; no ornaments, rug silhouette, text or perspective."
+}

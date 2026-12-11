@@ -1,0 +1,9 @@
+/target/
+/.tools/
+__pycache__/
+*.pyc
+/texture-workshop-session.json
+/workspace/session.json
+/outputs/
+/texture-workshop-session.*.json
+/assets/brushes/stylized-marks-v1/

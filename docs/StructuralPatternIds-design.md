@@ -1,0 +1,11 @@
+# Structural pattern IDs quality correction
+
+The user rejected colour-patch segmentation as piece identification, especially on wood planks and roof tiles. This corrects the originally authorized reconstruction analysis/ID requirements; it does not change the CPU/no-model architecture or ask the user to approve routine algorithm choices again.
+
+Current cause: generic local perceptual-edge watershed is used for every family; a 3x3 bilateral pass preserves broad paint changes, distance maxima multiply seeds, colour representatives bias boundary refinement, and explicit Wood/Roof segments are all promoted to Structural. The current Wood example has 171 IDs, many internal grain/paint fragments. Functional/regression success did not establish physical piece accuracy.
+
+Correction: detect supported joint networks before piece partitioning. Persistent narrow joints define longitudinal seams; Roof additionally needs per-column transverse/eave contours, including staggered courses. Trace continuous supported paths with bounded CPU work, use observed spacing/coverage to reject brush marks, and fill interiors geometrically. Refinement must follow structural paths rather than pull boundaries toward interior colour patches. Infer no regular grid from counts alone. Insufficient structural evidence remains unresolved rather than many confident raised patches. Preserve explicit seeds/guides, cancellation, deterministic results and existing edited states.
+
+This is evidence-based inference, not semantic recognition. Image-only joints can remain ambiguous. Width/spacing regularity can support an observed seam but cannot create it. Existing accepted IDs stay untouched until explicit reanalysis. Geometry and appearance roles remain separate. No file-format migration or AI dependency is necessary.
+
+Quality acceptance: adversarial synthetic planks and staggered roof tiles with known piece IDs, stronger internal paint/grain than joint contrast, adjacent pieces of the same colour, curved/drifting seams, transposed orientation, and unsupported paint-only surfaces. Quantify interior pair consistency and boundary separation, not region count alone. Real source witnesses and side-by-side labels/relief are a separate visual check; do not call the whole kit artist-approved.

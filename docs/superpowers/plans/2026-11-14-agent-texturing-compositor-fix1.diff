@@ -1,0 +1,427 @@
+--- evaluator.before.rs
++++ src/asset/evaluator.rs
+@@ -8,16 +8,18 @@
+ use std::{
+     collections::{BTreeMap, HashMap},
+     sync::Arc,
+ };
+ use wgpu::util::DeviceExt;
+ const NONE: u32 = u32::MAX;
+ const TILE: u32 = 256;
+ const MAX_RESOURCE_BYTES: usize = 128 * 1024 * 1024;
++const MAX_PIXEL_STAMP_WORK: u64 = 65_536;
++const MAX_DISPATCH_STAMP_WORK: u64 = 16_777_216;
+ #[derive(Clone, Copy, Pod, Zeroable)]
+ #[repr(C)]
+ struct Node {
+     values: [[f32; 4]; 8],
+     // operation (fill/paint/projection/adjustment/group-begin/group-end),
+     // blend mode, selected-channel bits, projection repeat.
+     kind: [u32; 4],
+     // opacity, exposure stops, saturation, projection rotation radians.
+@@ -128,16 +130,19 @@
+             (n.kind[2] & (1 << 4)) != 0
+                 && ((n.kind[0] == 0 && n.values[4][0] != 0.)
+                     || (n.kind[0] == 2 && n.images[1][0] != NONE))
+         }) || program
+             .strokes
+             .iter()
+             .any(|s| s.channels[0] & (1 << 4) != 0 && s.values[4][0] != 0.);
+         let flags = u32::from(surface_required) | (u32::from(height_required) << 1);
++        // Prefix clones multiply actual stamp visits, not just stroke count.
++        // Reject excessive per-pixel work before any GPU resources/submission.
++        let tile_extent = program.tile_extent(height_required)?;
+         let limits = self.gpu.device.limits();
+         let storage = |bytes: &[u8], label| -> Result<wgpu::Buffer, String> {
+             if bytes.len() > limits.max_storage_buffer_binding_size as usize
+                 || bytes.len() as u64 > limits.max_buffer_size
+             {
+                 return Err(format!("{label} exceeds GPU buffer limit"));
+             }
+             Ok(self
+@@ -192,23 +197,23 @@
+             .create_bind_group(&wgpu::BindGroupDescriptor {
+                 label: Some("Material tile resources"),
+                 layout: &self.pipeline.get_bind_group_layout(0),
+                 entries: &entries,
+             });
+         let mut maps = BTreeMap::new();
+         for (channel_index, channel) in Channel::ALL.into_iter().enumerate() {
+             let mut pixels = vec![0.; resolution[0] as usize * resolution[1] as usize * 4];
+-            for y in (0..resolution[1]).step_by(TILE as usize) {
+-                for x in (0..resolution[0]).step_by(TILE as usize) {
++            for y in (0..resolution[1]).step_by(tile_extent as usize) {
++                for x in (0..resolution[0]).step_by(tile_extent as usize) {
+                     if cancel() {
+                         return Err("Asset evaluation cancelled".into());
+                     }
+-                    let w = TILE.min(resolution[0] - x);
+-                    let h = TILE.min(resolution[1] - y);
++                    let w = tile_extent.min(resolution[0] - x);
++                    let h = tile_extent.min(resolution[1] - y);
+                     let params = Params {
+                         size: [
+                             resolution[0],
+                             resolution[1],
+                             channel_index as u32,
+                             program.nodes.len() as u32,
+                         ],
+                         tile: [x, y, w, h],
+@@ -290,16 +295,45 @@
+     strokes: Vec<StrokeGpu>,
+     stamps: Vec<Stamp>,
+     data: Vec<[f32; 4]>,
+     images: HashMap<String, u32>,
+     triangles: Vec<TriangleGpu>,
+     components: Vec<u32>,
+ }
+ impl<'a> Program<'a> {
++    fn tile_extent(&self, height_required: bool) -> Result<u32, String> {
++        let mut costs = [0u64; 8];
++        for node in &self.nodes {
++            if node.kind[0] == 4 {
++                continue;
++            }
++            let mask_start = node.strokes[2] as usize;
++            let mask_end = mask_start + node.strokes[3] as usize;
++            let mask_work = expanded_stamp_work(&self.strokes[mask_start..mask_end], None);
++            for (channel, cost) in costs.iter_mut().enumerate() {
++                if node.kind[2] & (1 << channel) == 0 {
++                    continue;
++                }
++                *cost = cost.saturating_add(mask_work);
++                if node.kind[0] == 1 {
++                    let start = node.strokes[0] as usize;
++                    let end = start + node.strokes[1] as usize;
++                    *cost = cost.saturating_add(expanded_stamp_work(
++                        &self.strokes[start..end],
++                        Some(channel),
++                    ));
++                }
++            }
++        }
++        if height_required {
++            costs[3] = costs[3].saturating_add(costs[4].saturating_mul(4));
++        }
++        bounded_tile_extent(costs.into_iter().max().unwrap_or(0))
++    }
+     fn new(project: &'a AssetProject, cancel: &dyn Fn() -> bool) -> Result<Self, String> {
+         // Weld by geometric position, including duplicated UV seam vertices. Shared
+         // positions connect triangles; separate parts remain deliberately isolated.
+         let mut parent = (0..project.mesh.triangles.len()).collect::<Vec<_>>();
+         let mut owners = HashMap::new();
+         fn root(p: &[usize], mut i: usize) -> usize {
+             while p[i] != i {
+                 i = p[i];
+@@ -700,8 +734,35 @@
+         if clones > 16 || work > 1_000_000 {
+             return Err(
+                 "Clone replay exceeds 16 nested snapshots or one million expanded strokes".into(),
+             );
+         }
+     }
+     Ok(())
+ }
++
++fn expanded_stamp_work(strokes: &[StrokeGpu], channel: Option<usize>) -> u64 {
++    let mut work = 0u64;
++    for stroke in strokes {
++        if channel.is_some_and(|c| stroke.channels[0] & (1 << c) == 0) {
++            // Even an unselected stroke costs a loop visit in each replay.
++            work = work.saturating_add(1);
++            continue;
++        }
++        if stroke.range[2] == 2 {
++            work = work.saturating_mul(2);
++        }
++        work = work.saturating_add(u64::from(stroke.range[1]).saturating_add(1));
++    }
++    work
++}
++
++fn bounded_tile_extent(work: u64) -> Result<u32, String> {
++    if work > MAX_PIXEL_STAMP_WORK {
++        return Err("Material expanded stamp work exceeds 65536 visits per pixel; simplify paint/clone history".into());
++    }
++    let mut extent = TILE;
++    while work.saturating_mul(u64::from(extent) * u64::from(extent)) > MAX_DISPATCH_STAMP_WORK {
++        extent /= 2;
++    }
++    Ok(extent)
++}
+--- evaluate.before.wgsl
++++ src/asset/evaluate.wgsl
+@@ -72,18 +72,26 @@
+         var q=base+vec2<i32>(i32(i%2u),i32(i/2u));
+         if repeat {
+             q=((q%size)+size)%size;
+         }
+         else {
+             q=clamp(q,vec2(0),size-vec2(1));
+         }
+         samples[i]=work(data[u32(header.x)+u32(q.y*size.x+q.x)],c);
+-    }
+-    return mix(mix(samples[0],samples[1],f.x),mix(samples[2],samples[3],f.x),f.y);
++        if color(c) {
++            samples[i]=vec4(samples[i].rgb*samples[i].a,samples[i].a);
++        }
++    }
++    let filtered=mix(mix(samples[0],samples[1],f.x),mix(samples[2],samples[3],f.x),f.y);
++    if color(c) {
++        if filtered.a<=0. { return vec4(0.); }
++        return vec4(filtered.rgb/filtered.a,filtered.a);
++    }
++    return filtered;
+ }
+ struct Surface  {
+     position:vec3<f32>,normal:vec3<f32>,triangle:u32,component:u32,du:vec3<f32>,dv:vec3<f32>
+ }
+ fn surface(uv:vec2<f32>)->Surface {
+     var hit:Surface;
+     hit.triangle=NONE;
+     hit.component=NONE;
+@@ -126,16 +134,19 @@
+ }
+ fn rnm(a:vec3<f32>,b:vec3<f32>)->vec3<f32> {
+     let t=a+vec3(0.,0.,1.);
+     let u=b*vec3(-1.,-1.,1.);
+     return normalize(t*dot(t,u)/max(t.z,0.00001)-u);
+ }
+ // Straight-alpha source-over. Group accumulators begin transparent, unlike root.
+ fn composite(dst:vec4<f32>,src:vec4<f32>,mode:u32,c:u32)->vec4<f32> {
++    // Transparent paint/groups carry no direction: never normalize their RGB.
++    if src.a<=0. { return dst; }
++    if dst.a<=0. { return src; }
+     let alpha=src.a+dst.a*(1.-src.a);
+     if alpha<1e-8 {
+         return vec4(0.);
+     }
+     var value=src.rgb;
+     switch mode {
+         case 1u: {
+             value=dst.rgb*src.rgb;
+@@ -148,17 +159,17 @@
+         }
+         case 4u: {
+             value=select(2.*dst.rgb*src.rgb,vec3(1.)-2.*(vec3(1.)-dst.rgb)*(vec3(1.)-src.rgb),dst.rgb>vec3(0.5));
+         }
+         default: {
+         }
+     }
+     if c==3u {
+-        value=rnm(select(vec3(0.,0.,1.),normalize(dst.rgb),dst.a>0.),normalize(src.rgb));
++        value=rnm(normalize(dst.rgb),normalize(src.rgb));
+     }
+     let rgb=(src.rgb*src.a*(1.-dst.a)+value*src.a*dst.a+dst.rgb*dst.a*(1.-src.a))/alpha;
+     return vec4(rgb,alpha);
+ }
+ fn stroke_coverage(s:Stroke,uv:vec2<f32>,hit:Surface)->f32 {
+     var coverage=0.;
+     for(var i=0u;i<s.range.y;i++) {
+         let stamp=stamps[s.range.x+i];
+@@ -205,62 +216,68 @@
+ fn painted(start:u32,count:u32,uv:vec2<f32>,hit:Surface,c:u32,mask:bool)->vec4<f32> {
+     var values:array<vec4<f32>,17>;
+     var coordinates:array<vec2<f32>,17>;
+     var indices:array<u32,17>;
+     var ends:array<u32,17>;
+     var coverages:array<f32,17>;
+     var hits:array<Surface,17>;
+     var depth=0u;
++    var current=vec4(0.);
+     coordinates[0]=uv;
+     indices[0]=0u;
+     ends[0]=count;
+     hits[0]=hit;
+     loop {
+         if indices[depth]>=ends[depth] {
+-            let result=values[depth];
++            let result=current;
+             if depth==0u {
+                 return result;
+             }
+             depth--;
+             var source=result;
+             source.a*=coverages[depth];
+-            values[depth]=composite(values[depth],source,0u,c);
++            current=composite(values[depth],source,0u,c);
+             continue;
+         }
+         let index=indices[depth];
+         indices[depth]++;
+         let s=strokes[start+index];
+         if !mask && (s.channels.x&(1u<<c))==0u {
+             continue;
+         }
+         let coverage=stroke_coverage(s,coordinates[depth],hits[depth]);
++        if coverage<=0. { continue; }
+         if s.range.z==1u {
+-            values[depth].a*=1.-coverage;
++            let previous=current;
++            let remaining=previous.a*(1.-coverage);
++            current=vec4(previous.rgb,remaining);
++            if remaining<=0. { current=vec4(0.); }
+             continue;
+         }
+         if s.range.z==2u {
++            values[depth]=current;
+             coverages[depth]=coverage;
+             let source_uv=coordinates[depth]+s.clone_data.xy;
+             depth++;
+             coordinates[depth]=source_uv;
+             hits[depth]=surface(source_uv);
+             indices[depth]=0u;
+             ends[depth]=index;
+-            values[depth]=vec4(0.);
++            current=vec4(0.);
+             continue;
+         }
+         var paint=work(s.values[c],c);
+         if mask {
+             paint=vec4(s.values[0].rrr,1.);
+         }
+         paint.a*=coverage;
+-        values[depth]=composite(values[depth],paint,0u,c);
+-    }
+-    return values[0];
++        current=composite(current,paint,0u,c);
++    }
++    return current;
+ }
+ fn mask_value(n:Node,uv:vec2<f32>,hit:Surface)->f32 {
+     var value=1.;
+     if n.mask.z!=0u {
+         value=0.;
+         if n.mask.z!=NONE {
+             for(var i=0u;i<n.mask.z;i++) {
+                 if u32(data[n.mask.y+i].x)==hit.triangle {
+@@ -319,16 +336,17 @@
+                     let angle=-n.config.w;
+                     let p=vec2(cos(angle)*delta.x-sin(angle)*delta.y,sin(angle)*delta.x+cos(angle)*delta.y)/n.projection.zw+vec2(0.5);
+                     let image=n.images[c/4u][c%4u];
+                     if image==NONE {
+                         continue;
+                     }
+                     src=image_at(image,p,n.kind.w!=0u,c);
+                     if c==3u {
++                        if src.a<=0. { continue; }
+                         src=vec4(normalize(src.rgb*2.-vec3(1.)),src.a);
+                     }
+                 }
+                 case 3u: {
+                     if !color(c) {
+                         continue;
+                     }
+                     let v=stack[depth].rgb*exp2(n.config.y);
+@@ -391,8 +409,12 @@
+     else if color(c) {
+         value=encode(value);
+     }
+     else if c!=4u {
+         value=vec3(value.r);
+     }
+     output[gid.y*params.tile.z+gid.x]=vec4(value,1.);
+ }
++
++
++
++
+--- asset_evaluation.before.rs
++++ tests/asset_evaluation.rs
+@@ -359,8 +359,96 @@
+             image.width() * 8,
+             image.height() * 8,
+             image::imageops::FilterType::Nearest,
+         )
+         .save(std::path::PathBuf::from(root).join(name))
+         .unwrap();
+     }
+ }
++#[test]
++fn regression_transparent_normals_preserve_destination() {
++    let mut p = project();
++    let empty = MaterialLayer::new(2, "empty", MaterialOperation::Paint { strokes: vec![] });
++    p.texture_sets[0].layers.push(empty);
++    let mut e = evaluator();
++    let a = e.evaluate_set(&p, 1, [32, 16], &|| false).unwrap();
++    assert_eq!(a.maps[&Channel::Normal].pixel(0, 0), &[0.5, 0.5, 1., 1.]);
++    let mut s = stroke(PaintMode::Paint, 1.);
++    s.brush.channels = [(Channel::Normal, [0.6, 0., 0.8, 1.])].into();
++    p.texture_sets[0].layers[0].operation = MaterialOperation::Paint {
++        strokes: vec![s.clone()],
++    };
++    let b = e.evaluate_set(&p, 1, [32, 16], &|| false).unwrap();
++    assert_eq!(b.maps[&Channel::Normal].pixel(0, 0), &[0.5, 0.5, 1., 1.]);
++    assert!((b.maps[&Channel::Normal].pixel(16, 8)[0] - 0.8).abs() < 0.001);
++    let mut erase = s;
++    erase.mode = PaintMode::Erase;
++    if let MaterialOperation::Paint { strokes } = &mut p.texture_sets[0].layers[0].operation {
++        strokes.push(erase);
++    }
++    let erased = e.evaluate_set(&p, 1, [32, 16], &|| false).unwrap();
++    assert_eq!(
++        erased.maps[&Channel::Normal].pixel(16, 8),
++        &[0.5, 0.5, 1., 1.],
++        "erased before group"
++    );
++    let mut group = MaterialLayer::new(3, "transparent", MaterialOperation::Group);
++    group.opacity = 0.;
++    p.texture_sets[0].layers.push(group);
++    let c = e.evaluate_set(&p, 1, [32, 16], &|| false).unwrap();
++    assert_eq!(c.maps[&Channel::Normal].pixel(16, 8), &[0.5, 0.5, 1., 1.]);
++}
++#[test]
++fn regression_cutout_filter_ignores_transparent_rgb() {
++    let mut p = project();
++    let mut img = image::RgbaImage::new(2, 1);
++    img.put_pixel(0, 0, image::Rgba([255, 255, 255, 255]));
++    img.put_pixel(1, 0, image::Rgba([0, 0, 0, 0]));
++    resource(&mut p, "cutout", img.clone());
++    let mut l = fill(3, 1.);
++    l.operation = MaterialOperation::Projection {
++        images: [(Channel::BaseColor, "cutout".into())].into(),
++        offset: [0.; 2],
++        scale: [1.; 2],
++        rotation: 0.,
++        repeat: false,
++    };
++    p.texture_sets[0].layers = vec![fill(2, 0.), l];
++    let mut e = evaluator();
++    let a = e.evaluate_set(&p, 1, [1, 1], &|| false).unwrap();
++    assert!((a.maps[&Channel::BaseColor].pixel(0, 0)[0] - 0.735357).abs() < 0.001);
++    img.put_pixel(1, 0, image::Rgba([255, 17, 203, 0]));
++    resource(&mut p, "cutout", img);
++    let b = e.evaluate_set(&p, 1, [1, 1], &|| false).unwrap();
++    assert_eq!(a.maps, b.maps);
++}
++#[test]
++fn regression_clone_stamp_expansion_rejected_before_dispatch() {
++    let mut p = project();
++    let mut long = stroke(PaintMode::Paint, 1.);
++    long.brush.radius = 0.01;
++    long.brush.spacing = 1.;
++    long.path = StrokePath::Uv {
++        points: vec![[0.2, 0.5, 1.], [0.5125, 0.5, 1.]],
++    };
++    let mut strokes = vec![long];
++    for _ in 0..16 {
++        strokes.push(stroke(PaintMode::Clone, 1.));
++    }
++    let mut l = fill(2, 0.);
++    l.operation = MaterialOperation::Paint { strokes };
++    p.texture_sets[0].layers.push(l);
++    // Cancellation trips only after preflight. The old implementation reaches it
++    // immediately before dispatch; a bounded implementation rejects first.
++    let calls = std::cell::Cell::new(0);
++    let mut e = evaluator();
++    let result = e.evaluate_set(&p, 1, [1, 1], &|| {
++        let n = calls.get() + 1;
++        calls.set(n);
++        n > 5000
++    });
++    let error = match result {
++        Err(e) => e,
++        Ok(_) => panic!("pathological clone history accepted"),
++    };
++    assert!(error.contains("expanded stamp work"), "{error}");
++}

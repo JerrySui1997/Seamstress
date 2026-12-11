@@ -1,0 +1,1 @@
+Frozen B15 checkpoint17 canonical output from outputs/artist-agent-presets-cli-20261116-05/first/withheld-pack/preset.json. Captured before Task A edits. Preset SHA256 81be58918e95acd21cb559412254e6c9b196c53b553f6b8337cd12267a00b050. Encoded PNG16 alpha SHA256 530a4c9a97da752d62b680d6a372301eec06754724b300d8cd020e9725efe9fc. Preserve these bytes.

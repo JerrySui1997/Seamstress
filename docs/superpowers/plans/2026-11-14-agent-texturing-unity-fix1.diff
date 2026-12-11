@@ -1,0 +1,357 @@
+--- a/integrations/unity/Editor/TextureWorkshopImporter.cs
++++ b/integrations/unity/Editor/TextureWorkshopImporter.cs
+@@ -295,4 +295,4 @@
+             return Path.GetRelativePath(Directory.GetCurrentDirectory(), absolute).Replace('\\', '/');
+         }
+     }
+-}+}
+--- a/tests/UnityImporterContract.cs
++++ b/tests/UnityImporterContract.cs
+@@ -115,17 +115,19 @@
+         Test("undeclared normal rejected", text => text.Replace("\"normal.png\",", ""), false);
+         Test("unbound OBJ material rejected atomically", text => text.Replace("material_2", "unknown"), false);
+         Test("late prefab failure restores texture settings", text => text, true);
+-        Test("resource traversal rejected", text => text.Replace("\"asset.obj\"", "\"../outside.obj\""), false);
+-        Test("manifest traversal rejected", text => text, false, "Assets/../outside/texture-workshop.json");
++        Test("existing resource traversal rejected", text => text.Replace("\"asset.obj\"", "\"../External/asset.obj\""), false, null, false, true);
++        Test("existing texture directory traversal rejected", text => text.Replace("\"set_1\"", "\"../External/set_1\""), false, null, false, true);
++        Test("existing external manifest traversal rejected", text => text, false, "Assets/../Outside/texture-workshop.json", false, true);
+         Test("valid Lit succeeds", text => text, false, null, true);
+         Test("valid Unlit succeeds", text => text.Replace("unity_urp_lit", "unity_urp_unlit"), false, null, true);
+         return failures == 0 ? 0 : 1;
+     }
+     private static void Test(string name, Func<string, string> mutate, bool late,
+-        string manifestPath = null, bool valid = false)
++        string manifestPath = null, bool valid = false, bool confinement = false)
+     {
+         string root = "Assets/Fixture";
+         if (Directory.Exists("Assets")) Directory.Delete("Assets", true);
++        if (Directory.Exists("Outside")) Directory.Delete("Outside", true);
+         Directory.CreateDirectory(root);
+         string source = File.ReadAllText("fixture.json");
+         var parsed = new JavaScriptSerializer().DeserializeObject(source) as Dictionary<string, object>;
+@@ -141,9 +143,25 @@
+         }
+         File.WriteAllText(root + "/asset.obj", "obj");
+         File.WriteAllText(root + "/texture-workshop.json", mutate(source));
++        // Both escapes have real model/map resources. Missing-file rejection cannot
++        // satisfy this test, and the external metadata must also survive unchanged.
++        foreach (string file in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
++        {
++            string destination = "Assets/External/" + file.Substring(root.Length + 1);
++            Directory.CreateDirectory(Path.GetDirectoryName(destination));
++            File.Copy(file, destination, true);
++        }
++        Directory.CreateDirectory("Outside");
++        string externalManifest = source.Replace("\"asset.obj\"", "\"../Assets/External/asset.obj\"")
++            .Replace("\"set_1\"", "\"../Assets/External/set_1\"")
++            .Replace("\"set_2\"", "\"../Assets/External/set_2\"");
++        File.WriteAllText("Outside/texture-workshop.json", externalManifest);
++        var watchedFiles = Directory.GetFiles("Assets", "*", SearchOption.AllDirectories)
++            .Concat(Directory.GetFiles("Outside", "*", SearchOption.AllDirectories)).ToDictionary(p => p, File.ReadAllBytes);
+         UnityEditor.PrefabUtility.Fail = late;
+         bool rejected = false;
+         bool injectedFailure = false;
++        bool confinementFailure = false;
+         try
+         {
+             TextureWorkshop.Editor.TextureWorkshopImporter.Import(manifestPath ?? root + "/texture-workshop.json");
+@@ -158,11 +176,13 @@
+         {
+             rejected = true;
+             injectedFailure = error.ToString().Contains("Injected late prefab save failure");
++            confinementFailure = error is InvalidDataException && error.Message.Contains("escapes its export folder");
+         }
+-        bool unchanged = !Directory.GetDirectories(root, "Workshop Materials*").Any()
+-            && Directory.GetFiles(root, "*.meta", SearchOption.AllDirectories).All(p => File.ReadAllText(p) == "original settings");
+-        bool passed = valid ? !rejected : rejected && unchanged && (!late || injectedFailure);
++        bool unchanged = watchedFiles.All(pair => File.Exists(pair.Key) && pair.Value.SequenceEqual(File.ReadAllBytes(pair.Key)))
++            && Directory.GetFiles("Assets", "*", SearchOption.AllDirectories).Length
++                + Directory.GetFiles("Outside", "*", SearchOption.AllDirectories).Length == watchedFiles.Count;
++        bool passed = valid ? !rejected : rejected && unchanged && (!late || injectedFailure) && (!confinement || confinementFailure);
+         Console.WriteLine((passed ? "PASS " : "FAIL ") + name + " rejected=" + rejected + " unchanged=" + unchanged);
+         if (!passed) failures++;
+     }
+-}+}
+--- a/tests/UnityUrpValidation.cs
++++ b/tests/UnityUrpValidation.cs
+@@ -35,7 +35,10 @@
+         try
+         {
+             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+-            Check("reject traversal before mutation", () => Reject(m => m.mesh = "../Washer/../missing.obj"));
++            PrepareExternalResources();
++            Check("reject existing OBJ outside export", () => Reject(m => m.mesh = "../External/asset.obj", confinement: true));
++            Check("reject existing maps outside export", () => Reject(m => m.materials[0].directory = "../External/set_1", confinement: true));
++            Check("reject existing manifest outside Assets", () => Reject(m => { }, "Assets/../Outside/texture-workshop.json", true));
+             Check("reject duplicate bindings without assets or importer edits", () => Reject(m => m.materials[1].mesh_material = m.materials[0].mesh_material));
+             Check("reject duplicate IDs without assets or importer edits", () => Reject(m => m.materials[1].texture_set_id = m.materials[0].texture_set_id));
+             Check("reject undeclared required map", () => Reject(m => m.materials[0].maps = m.materials[0].maps.Where(p => p != "normal.png").ToArray()));
+@@ -78,19 +81,41 @@
+     {
+         if (!condition) throw new Exception(message);
+     }
+-    private static string[] Files() => Directory.GetFiles("Assets/Washer", "*", SearchOption.AllDirectories).OrderBy(p => p).ToArray();
++    private static string[] Files() => Directory.GetFiles("Assets", "*", SearchOption.AllDirectories)
++        .Concat(Directory.GetFiles("Outside", "*", SearchOption.AllDirectories)).OrderBy(p => p).ToArray();
+     private static Dictionary<string, byte[]> Metas() => Files().Where(p => p.EndsWith(".png.meta")).ToDictionary(p => p, File.ReadAllBytes);
+-    private static void Reject(Action<Manifest> modify)
++    private static void PrepareExternalResources()
++    {
++        foreach (string file in Directory.GetFiles("Assets/Washer", "*", SearchOption.AllDirectories))
++        {
++            if (file.EndsWith(".meta", StringComparison.Ordinal)) continue;
++            string destination = "Assets/External/" + file.Substring("Assets/Washer/".Length);
++            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(destination));
++            File.Copy(file, destination);
++        }
++        Directory.CreateDirectory("Outside");
++        var manifest = JsonUtility.FromJson<Manifest>(original);
++        manifest.mesh = "../Assets/External/asset.obj";
++        foreach (var entry in manifest.materials) entry.directory = "../Assets/External/" + entry.directory;
++        File.WriteAllText("Outside/texture-workshop.json", JsonUtility.ToJson(manifest));
++        AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
++        Require(AssetDatabase.LoadAssetAtPath<GameObject>("Assets/External/asset.obj") != null, "External OBJ control must import successfully");
++    }
++    private static void Reject(Action<Manifest> modify, string path = PathName, bool confinement = false)
+     {
+         var before = Files();
+         var metas = Metas();
+-        var manifest = JsonUtility.FromJson<Manifest>(original);
++        string beforeManifest = File.ReadAllText(path);
++        var manifest = JsonUtility.FromJson<Manifest>(beforeManifest);
+         modify(manifest);
+-        File.WriteAllText(PathName, JsonUtility.ToJson(manifest));
++        File.WriteAllText(path, JsonUtility.ToJson(manifest));
+         bool rejected = false;
+-        try { TextureWorkshopImporter.Import(PathName); }
+-        catch (Exception) { rejected = true; }
+-        finally { File.WriteAllText(PathName, original); }
++        try { TextureWorkshopImporter.Import(path); }
++        catch (Exception error)
++        {
++            rejected = !confinement || (error is InvalidDataException && error.Message.Contains("escapes its export folder"));
++        }
++        finally { File.WriteAllText(path, beforeManifest); }
+         Require(rejected, "Invalid manifest accepted");
+         Require(before.SequenceEqual(Files()), "Rejected import left new assets");
+         foreach (var item in metas) Require(item.Value.SequenceEqual(File.ReadAllBytes(item.Key)), "Rejected import changed " + item.Key);
+@@ -125,32 +150,107 @@
+     private static void Validate(GameObject prefab, bool unlit)
+     {
+         Require(prefab != null, "No prefab");
+-        var all = prefab.GetComponentsInChildren<Renderer>(true).SelectMany(r => r.sharedMaterials).ToArray();
+-        Require(all.Length > 0 && all.All(m => m != null), "Incomplete renderer bindings");
+-        Require(all.Select(m => m.name).Distinct().Count() == 2, "Expected two material bindings");
+-        foreach (Material material in all.Distinct())
+-        {
+-            Require(material.shader.name == "Universal Render Pipeline/" + (unlit ? "Unlit" : "Lit"), "Incorrect shader");
+-            Require(material.GetTexture("_BaseMap") != null, "No base map");
+-            var importer = (TextureImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(material.GetTexture("_BaseMap")));
+-            Require(importer.sRGBTexture && !importer.alphaIsTransparency, "Base color flags");
+-            Require(importer.npotScale == TextureImporterNPOTScale.None, "Source dimensions must survive import");
+-            if (!unlit)
+-            {
+-                foreach (var property in new[] { "_BumpMap", "_MetallicGlossMap", "_OcclusionMap", "_EmissionMap" })
+-                    Require(material.GetTexture(property) != null, "Missing " + property);
+-                var normal = (TextureImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(material.GetTexture("_BumpMap")));
+-                Require(normal.textureType == TextureImporterType.NormalMap && !normal.flipGreenChannel && !normal.convertToNormalmap, "Canonical normal flags");
+-                var packed = (TextureImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(material.GetTexture("_MetallicGlossMap")));
+-                Require(!packed.sRGBTexture && material.GetFloat("_Smoothness") == 1, "Metallic/smoothness flags");
+-                Require(material.IsKeywordEnabled("_NORMALMAP") && material.IsKeywordEnabled("_METALLICSPECGLOSSMAP"), "Lit keywords");
++        var manifest = JsonUtility.FromJson<Manifest>(File.ReadAllText(PathName));
++        var entries = manifest.materials.ToDictionary(entry => entry.mesh_material);
++        var source = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Washer/" + manifest.mesh);
++        var expectedRenderers = source.GetComponentsInChildren<Renderer>(true);
++        var actualRenderers = prefab.GetComponentsInChildren<Renderer>(true);
++        Require(expectedRenderers.Length > 0 && expectedRenderers.Length == actualRenderers.Length, "Renderer count changed");
++        string destination = System.IO.Path.GetDirectoryName(AssetDatabase.GetAssetPath(prefab)).Replace('\\', '/');
++        for (int rendererIndex = 0; rendererIndex < expectedRenderers.Length; rendererIndex++)
++        {
++            var expected = expectedRenderers[rendererIndex];
++            var actual = actualRenderers[rendererIndex];
++            Require(AnimationUtility.CalculateTransformPath(expected.transform, source.transform)
++                == AnimationUtility.CalculateTransformPath(actual.transform, prefab.transform), "Renderer hierarchy changed");
++            Require(expected.sharedMaterials.Length == actual.sharedMaterials.Length, "Material slot count changed");
++            for (int slot = 0; slot < expected.sharedMaterials.Length; slot++)
++            {
++                Entry entry = entries[expected.sharedMaterials[slot].name];
++                Material material = actual.sharedMaterials[slot];
++                Require(material != null, "Unbound renderer slot");
++                Require(AssetDatabase.GetAssetPath(material) == destination + "/Set " + entry.texture_set_id + ".mat", "Wrong material assigned to renderer slot");
++                Require(material.name == entry.name, "Material identity changed");
++                ValidateMaterial(material, entry, unlit);
+             }
+-            if (material.name == "Hardware")
+-            {
+-                Require(material.GetFloat("_Surface") == 1 && material.GetFloat("_ZWrite") == 0 && material.renderQueue == 3000, "Transparency state");
+-                Require(importer.DoesSourceTextureHaveAlpha(), "Opacity alpha was lost");
+-                Require(!material.GetShaderPassEnabled("ShadowCaster"), "Transparent surfaces cast opaque shadows");
+-            }
++        }
++    }
++    private static void ValidateMaterial(Material material, Entry entry, bool unlit)
++    {
++        Require(material.shader.name == "Universal Render Pipeline/" + (unlit ? "Unlit" : "Lit"), "Incorrect shader");
++        ValidateMap(material, entry, "_BaseMap", "base_color.png", true);
++        Require(material.GetColor("_BaseColor") == Color.white, "Base color multiplier changed");
++        VerifyImportedAlpha((Texture2D)material.GetTexture("_BaseMap"), entry);
++        if (!unlit)
++        {
++            ValidateMap(material, entry, "_BumpMap", "normal.png", false, true);
++            ValidateMap(material, entry, "_MetallicGlossMap", "metallic_smoothness.png", false);
++            ValidateMap(material, entry, "_OcclusionMap", "occlusion.png", false);
++            ValidateMap(material, entry, "_EmissionMap", "emission.png", true);
++            foreach (string property in new[] { "_WorkflowMode", "_Metallic", "_Smoothness", "_BumpScale", "_OcclusionStrength" })
++                Require(material.GetFloat(property) == 1, "Incorrect Lit property " + property);
++            Require(material.GetFloat("_SmoothnessTextureChannel") == 0, "Packed alpha must supply smoothness");
++            Require(material.GetColor("_EmissionColor") == Color.white, "Emission multiplier changed");
++            foreach (string keyword in new[] { "_NORMALMAP", "_METALLICSPECGLOSSMAP", "_OCCLUSIONMAP", "_EMISSION" })
++                Require(material.IsKeywordEnabled(keyword), "Missing keyword " + keyword);
++            Require(material.globalIlluminationFlags == MaterialGlobalIlluminationFlags.BakedEmissive, "Emission GI flag");
++        }
++        Require(material.GetFloat("_Surface") == (entry.transparent ? 1 : 0), "Surface state");
++        Require(material.IsKeywordEnabled("_SURFACE_TYPE_TRANSPARENT") == entry.transparent, "Transparency keyword");
++        if (entry.transparent)
++        {
++            Require(material.GetFloat("_Blend") == 0 && material.GetFloat("_ZWrite") == 0 && material.renderQueue == 3000, "Transparency state");
++            Require(material.GetFloat("_SrcBlend") == (float)BlendMode.SrcAlpha
++                && material.GetFloat("_DstBlend") == (float)BlendMode.OneMinusSrcAlpha
++                && material.GetFloat("_SrcBlendAlpha") == (float)BlendMode.One
++                && material.GetFloat("_DstBlendAlpha") == (float)BlendMode.OneMinusSrcAlpha, "Transparency blend factors");
++            Require(material.GetTag("RenderType", false) == "Transparent", "Transparency tag");
++            Require(!material.GetShaderPassEnabled("ShadowCaster"), "Transparent surfaces cast opaque shadows");
++        }
++    }
++    private static void ValidateMap(Material material, Entry entry, string property, string filename, bool srgb, bool normal = false)
++    {
++        Texture texture = material.GetTexture(property);
++        string path = "Assets/Washer/" + entry.directory + "/" + filename;
++        Require(texture != null && AssetDatabase.GetAssetPath(texture) == path, "Wrong texture set/map at " + property);
++        var importer = (TextureImporter)AssetImporter.GetAtPath(path);
++        Require(importer.textureType == (normal ? TextureImporterType.NormalMap : TextureImporterType.Default), "Texture type " + path);
++        Require(importer.sRGBTexture == srgb, "Texture color space " + path);
++        Require(!importer.flipGreenChannel && !importer.convertToNormalmap, "Canonical normal conversion " + path);
++        Require(importer.alphaSource == TextureImporterAlphaSource.FromInput && !importer.alphaIsTransparency, "Alpha settings " + path);
++        Require(importer.npotScale == TextureImporterNPOTScale.None && importer.mipmapEnabled
++            && importer.wrapMode == TextureWrapMode.Clamp && importer.maxTextureSize == 8192, "Texture sizing/filter flags " + path);
++        Require(texture.width == entry.resolution[0] && texture.height == entry.resolution[1], "Imported texture dimensions " + path);
++    }
++    private static void VerifyImportedAlpha(Texture2D imported, Entry entry)
++    {
++        // Read the GPU-imported texture, rather than merely inspecting PNG metadata.
++        // Alpha is linear even when RGB uses sRGB; permit bounded compression error.
++        var source = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
++        Require(ImageConversion.LoadImage(source, File.ReadAllBytes(AssetDatabase.GetAssetPath(imported))), "Could not decode source alpha");
++        var target = RenderTexture.GetTemporary(imported.width, imported.height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
++        var readback = new Texture2D(imported.width, imported.height, TextureFormat.RGBAFloat, false, true);
++        RenderTexture previous = RenderTexture.active;
++        try
++        {
++            Graphics.Blit(imported, target);
++            RenderTexture.active = target;
++            readback.ReadPixels(new Rect(0, 0, imported.width, imported.height), 0, 0);
++            readback.Apply();
++            Color32[] expected = source.GetPixels32();
++            Color[] actual = readback.GetPixels();
++            Require(actual.Length == expected.Length, "Alpha sample dimensions");
++            for (int index = 0; index < actual.Length; index++)
++                Require(Mathf.Abs(actual[index].a - expected[index].a / 255f) <= 0.025f, "Imported alpha differs at pixel " + index);
++            if (entry.transparent)
++                Require(expected.Any(pixel => pixel.a > 0 && pixel.a < 255), "Transparency fixture needs fractional source alpha");
++        }
++        finally
++        {
++            RenderTexture.active = previous;
++            RenderTexture.ReleaseTemporary(target);
++            UnityEngine.Object.DestroyImmediate(source);
++            UnityEngine.Object.DestroyImmediate(readback);
+         }
+     }
+     private static void Render(GameObject prefab)
+@@ -191,4 +291,4 @@
+         RenderTexture.active = null;
+         target.Release();
+     }
+-}+}
+--- a/tests/unity_urp_setup.py
++++ b/tests/unity_urp_setup.py
+@@ -51,4 +51,4 @@
+ 
+ 
+ if __name__ == "__main__":
+-    main()+    main()
+--- a/tests/unity_urp_verify.ps1
++++ b/tests/unity_urp_verify.ps1
+@@ -1,7 +1,8 @@
+ param(
+     [Parameter(Mandatory=$true)][string]$Output,
+     [string]$Unity = 'D:/Unity/6000.3.26f1/Editor/Unity.exe',
+-    [string]$Game = 'D:/UnityVCS/ProjectWonder/Wright Of Wonder'
++    [string]$Game = 'D:/UnityVCS/ProjectWonder/Wright Of Wonder',
++    [switch]$SkipEditor
+ )
+ $ErrorActionPreference = 'Stop'
+ $root = Split-Path -Parent $PSScriptRoot
+@@ -29,6 +30,10 @@
+ if ($LASTEXITCODE -ne 0) { throw 'Importer compilation against Unity failed.' }
+ & $mono $compiler $references "-out:$outputPath/UnityUrpValidation.dll" "-r:$outputPath/TextureWorkshopImporter.dll" "-r:$Game/Library/ScriptAssemblies/Unity.RenderPipelines.Universal.Runtime.dll" "-r:$Game/Library/ScriptAssemblies/Unity.RenderPipelines.Core.Runtime.dll" tests/UnityUrpValidation.cs 2>&1 | Tee-Object "$outputPath/harness-compile.txt"
+ if ($LASTEXITCODE -ne 0) { throw 'Unity harness compilation failed.' }
++if ($SkipEditor) {
++    Write-Output "Contract checks and Unity API compilation completed. Editor execution explicitly skipped: $outputPath"
++    exit 0
++}
+ $projectPath = Join-Path $outputPath 'project'
+ $logPath = Join-Path $outputPath 'unity.log'
+ $process = Start-Process -FilePath $Unity -ArgumentList @('-batchmode', '-projectPath', $projectPath, '-executeMethod', 'UnityUrpValidation.Run', '-logFile', $logPath) -WindowStyle Hidden -PassThru
+@@ -44,4 +49,4 @@
+ }
+ $process.ExitCode | Set-Content "$outputPath/unity-exit.txt"
+ Write-Output "Unity exit: $($process.ExitCode). Evidence: $outputPath"
+-exit $process.ExitCode+exit $process.ExitCode
+--- a/tests/unity_importer_confinement_mutation.py
++++ b/tests/unity_importer_confinement_mutation.py
+@@ -0,0 +1,43 @@
++"""Prove traversal regressions fail if the production confinement guard is removed."""
++import argparse
++from pathlib import Path
++import subprocess
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("evidence", type=Path)
++    args = parser.parse_args()
++    root = Path(__file__).resolve().parents[1]
++    output = args.evidence.resolve()
++    output.relative_to(root / "outputs")
++    source = (root / "integrations/unity/Editor/TextureWorkshopImporter.cs").read_text()
++    guard = '''            if (!absolute.StartsWith(root, StringComparison.OrdinalIgnoreCase))
++                throw new InvalidDataException("Manifest resource escapes its export folder.");'''
++    assert source.count(guard) == 1, "Locate the production confinement guard before mutating"
++    mutant = output / "confinement-removed.cs"
++    mutant.write_text(source.replace(guard, "// Deliberate test mutant: confinement removed."))
++    mono = "D:/Unity/6000.3.26f1/Editor/Data/MonoBleedingEdge/bin/mono.exe"
++    compiler = "D:/Unity/6000.3.26f1/Editor/Data/MonoBleedingEdge/lib/mono/4.5/csc.exe"
++    executable = output / "contract/confinement-removed.exe"
++    subprocess.run([
++        mono, compiler, "-nologo", "-nowarn:0649", "-r:System.Web.Extensions.dll",
++        "-out:" + str(executable), str(root / "tests/UnityImporterContract.cs"), str(mutant)
++    ], check=True, cwd=root)
++    result = subprocess.run([
++        mono, str(executable), str(output / "contract")
++    ], text=True, capture_output=True, cwd=root)
++    (output / "contract/confinement-removed.txt").write_text(result.stdout + result.stderr)
++    print(result.stdout)
++    assert result.returncode == 1, "Mutated importer must fail the suite"
++    for case in (
++        "existing resource traversal rejected",
++        "existing texture directory traversal rejected",
++        "existing external manifest traversal rejected",
++    ):
++        assert "FAIL " + case in result.stdout, case + " did not detect the removed guard"
++    print("PASS all three traversal regressions detect confinement removal")
++
++
++if __name__ == "__main__":
++    main()

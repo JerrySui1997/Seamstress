@@ -1,0 +1,6 @@
+{
+  "file": "concrete-albedo.png",
+  "generator": "Built-in imagegen",
+  "purpose": "Editable floor base-color projection for the laundromat reference exercise",
+  "prompt": "Create a single square seamless tileable game texture, a base-color albedo map for an aged warm gray-brown polished concrete laundromat floor. Orthographic directly overhead, flat even diffuse illumination across every pixel, color only. Muted taupe and ochre-gray fine aggregate, subtle broad clouding and worn smooth patches, tiny dark specks, sparse hairline cracks and old scuffs. Stylized realistic game environment surface with restrained painterly simplification. Fill the complete image with the material, consistent scale, seamless edges. Exclude objects, tile grout grid, directional lighting, cast shadows, reflections, perspective, text and borders. This bitmap will be projected on an editable 3D material layer. 2048 square if available."
+}

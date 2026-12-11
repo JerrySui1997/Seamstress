@@ -1,0 +1,7 @@
+{
+  "generator": "built-in image_gen",
+  "purpose": "Reusable grayscale dry-brush coverage stamp for Texture Workshop",
+  "description": "A horizontal white dry-brush footprint on an opaque black background, with ragged tapered ends and parallel bristle gaps. The brush samples the red channel as coverage.",
+  "used_as": "brush alpha resource",
+  "generated_image": "exec-e061ad8c-f074-4313-ac13-b445ac75256f.png"
+}

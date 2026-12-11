@@ -1,0 +1,4 @@
+# Optional independent export-test reader, not an application/runtime dependency.
+# CPython 3.13 Windows x64 wheel, pinned to PyPI's published SHA256.
+# Use --no-deps --only-binary=:all: --require-hashes --target .tools/psd-reader.
+psd-tools==1.26.1 --hash=sha256:8f45d70bd6f10f2133e4a4563088ed1ec155145fa47c661af932ad5623218908

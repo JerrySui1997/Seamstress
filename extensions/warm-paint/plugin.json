@@ -1,0 +1,8 @@
+{
+  "api_version": 1,
+  "id": "example.warm-paint",
+  "name": "Warm painted colour",
+  "entry": "effect.py",
+  "description": "A small Python example that changes colour balance while preserving the alpha channel. Requires Pillow.",
+  "parameters": {"warmth": 0.15}
+}

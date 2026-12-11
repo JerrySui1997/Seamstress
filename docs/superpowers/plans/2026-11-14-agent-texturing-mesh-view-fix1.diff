@@ -1,0 +1,146 @@
+--- a/src/asset/render.rs
++++ b/src/asset/render.rs
+@@ -872,17 +872,36 @@
+         size: [u32; 2],
+         settings: &ViewSettings,
+     ) -> Result<DisplayImage, String> {
++        self.capture_with_allocator(size, settings, |device, bytes| {
++            device.create_buffer(&wgpu::BufferDescriptor {
++                label: Some("mesh bounded readback"),
++                size: bytes,
++                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
++                mapped_at_creation: false,
++            })
++        })
++    }
++    // Private allocation seam permits deterministic rejection tests without exhausting VRAM.
++    fn capture_with_allocator(
++        &mut self,
++        size: [u32; 2],
++        settings: &ViewSettings,
++        allocate: impl FnOnce(&wgpu::Device, u64) -> wgpu::Buffer,
++    ) -> Result<DisplayImage, String> {
+         self.prepare(size, settings)?;
++        let t = self.target.as_ref().ok_or("Missing render target")?;
++        let stride = (size[0] * 4).div_ceil(256) * 256;
++        // prepare() drains its scopes before readback allocation. Scope this entire
++        // GPU submission separately, with no early returns until both scopes drain.
++        self.gpu
++            .device
++            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
++        self.gpu
++            .device
++            .push_error_scope(wgpu::ErrorFilter::Validation);
+         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+         self.encode(&mut encoder);
+-        let t = self.target.as_ref().ok_or("Missing render target")?;
+-        let stride = (size[0] * 4).div_ceil(256) * 256;
+-        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+-            label: Some("mesh bounded readback"),
+-            size: u64::from(stride) * u64::from(size[1]),
+-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+-            mapped_at_creation: false,
+-        });
++        let buffer = allocate(&self.gpu.device, u64::from(stride) * u64::from(size[1]));
+         encoder.copy_texture_to_buffer(
+             t.color.as_image_copy(),
+             wgpu::TexelCopyBufferInfo {
+@@ -896,6 +915,10 @@
+             t.color.size(),
+         );
+         let submission = self.gpu.queue.submit([encoder.finish()]);
++        finish_gpu_scopes(
++            &self.gpu.device,
++            "Mesh capture allocation/encoding/submission",
++        )?;
+         let (tx, rx) = std::sync::mpsc::sync_channel(1);
+         buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+             let _ = tx.send(r);
+@@ -1071,3 +1094,87 @@
+     }
+     Ok(())
+ }
++#[cfg(test)]
++mod capture_allocation_tests {
++    use super::*;
++    use crate::{asset::evaluator::EvaluatedSet, pixels::Pixels};
++
++    #[test]
++    fn capture_allocation_failure_returns_error_and_preserves_scene() {
++        let gpu = GpuContext::headless().unwrap();
++        let mesh = super::super::mesh::from_obj(
++            b"v -1 -1 0\nv 1 -1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0.5 1\nf 1/1 2/2 3/3\n",
++            "allocation regression",
++        )
++        .unwrap();
++        let project = Arc::new(AssetProject::new(mesh, [1, 1]).unwrap());
++        let set = &project.texture_sets[0];
++        let maps = Arc::new(BTreeMap::from([(
++            set.id,
++            Arc::new(EvaluatedSet {
++                texture_set_id: set.id,
++                resolution: [1, 1],
++                maps: Channel::ALL
++                    .into_iter()
++                    .map(|channel| {
++                        let value = if channel == Channel::Normal {
++                            [0.5, 0.5, 1., 1.]
++                        } else {
++                            channel.default_value()
++                        };
++                        (
++                            channel,
++                            Arc::new(Pixels {
++                                width: 1,
++                                height: 1,
++                                channels: 4,
++                                bits: 8,
++                                data: value.to_vec(),
++                            }),
++                        )
++                    })
++                    .collect(),
++            }),
++        )]));
++        let settings = ViewSettings::framed(&project.mesh);
++        let mut renderer = MeshRenderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm).unwrap();
++        renderer.set_scene(project.clone(), maps.clone()).unwrap();
++        let before = renderer.capture([32, 24], &settings).unwrap();
++        let error = renderer
++            .capture_with_allocator([32, 24], &settings, |device, _| {
++                // Deterministic validation rejection, before allocation: do not exhaust VRAM.
++                device.create_buffer(&wgpu::BufferDescriptor {
++                    label: Some("injected oversized capture readback"),
++                    size: device.limits().max_buffer_size + 4,
++                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
++                    mapped_at_creation: false,
++                })
++            })
++            .err()
++            .expect("allocation failure must return an error");
++        assert!(
++            error.contains("Mesh capture allocation/encoding/submission"),
++            "{error}"
++        );
++        let (retained_project, retained_maps) = renderer.scene.as_ref().unwrap();
++        assert!(Arc::ptr_eq(retained_project, &project));
++        assert!(Arc::ptr_eq(retained_maps, &maps));
++        let after = renderer.capture([32, 24], &settings).unwrap();
++        assert_eq!(before.rgba, after.rgba);
++
++        // An intentional error after recovery must reach the uncaptured handler:
++        // a leaked validation scope would silently intercept this probe.
++        let uncaptured = Arc::new(std::sync::atomic::AtomicUsize::new(0));
++        let observed = uncaptured.clone();
++        renderer.gpu.device.on_uncaptured_error(Arc::new(move |_| {
++            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++        }));
++        let _probe = renderer.gpu.device.create_buffer(&wgpu::BufferDescriptor {
++            label: Some("post-capture scope drainage probe"),
++            size: renderer.gpu.device.limits().max_buffer_size + 4,
++            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
++            mapped_at_creation: false,
++        });
++        assert_eq!(uncaptured.load(std::sync::atomic::Ordering::SeqCst), 1);
++    }
++}

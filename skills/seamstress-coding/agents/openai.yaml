@@ -1,0 +1,6 @@
+interface:
+  display_name: "Seamstress Coding"
+  short_description: "Build Seamstress around the artist layer workflow"
+  default_prompt: "Use $seamstress-coding to implement this change, keep the project guides current, and prioritize the artist workflow."
+policy:
+  allow_implicit_invocation: true

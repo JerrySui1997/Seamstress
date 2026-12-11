@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tool": "image_gen.imagegen",
+  "mode": "built-in fresh generation",
+  "prompt": "Use case: stylized-concept\nAsset type: square opaque grayscale coverage resource for a native texture editor layer mask; red-channel scalar coverage, not a finished colored texture.\nPrimary request: dense fine irregular woven-canvas and dry-gouache pigment coverage filling the entire square edge to edge. Many tiny fine angular broken thread impressions, densely distributed, with lightly mottled coverage. Subtle broad irregular patches and small sparse scraped streaks in varied directions. Visually neutral midgray dominant, with darkgray fine recesses and offwhite fine dry-pigment flecks. Fine scale granular hand-painted material variation appropriate over broad painted areas.\nComposition: perfectly flat orthographic texture field, uniform scale everywhere, no objects or scene, no directional focal point.\nColor palette: strictly achromatic grayscale, no color tint. Rough values darkgray 55 to offwhite 230, midgray around 145 dominant.\nConstraints: square opaque image, no perspective, no lighting gradient, no light sources, no shadows, no highlights suggesting surface relief, no vignette, no large dark blobs. No carpet design, no rug outline, no motifs, no border, no text, no watermark, no finished painted color. This is only a coverage mask.",
+  "parameters": {
+    "transparent_background": false
+  },
+  "purpose": "Opaque grayscale red-channel coverage resource for native editable Texture Workshop layer masks, supplying fine woven and dry-pigment variation over broad painted fills. Not a colored finished rug, motif map, or evidence of final reference resemblance.",
+  "source_file": "exec-d04dbebe-2ec1-4782-9422-f75c3da9e548.png",
+  "workspace_file": "examples/painterly_carpet/resources/woven-pigment-coverage.png",
+  "postprocessing": "None; byte-for-byte copy of generated PNG.",
+  "sha256": "D2A95F1B3E5E7C504931C3B434F4F48E4DFB0D92565D11E18DF607B50EE593CD",
+  "validation": {"width":1254,"height":1254,"read_only_sampling_stride":4,"sampled_red_min":58,"sampled_red_max":254,"sampled_red_mean":151.39515801858087,"sampled_opaque":true,"strict_rgb_channel_equality":false,"note":"Use the red channel as requested. Visually grayscale; generated RGB values are not strictly identical between channels. No image editing performed."}
+}
